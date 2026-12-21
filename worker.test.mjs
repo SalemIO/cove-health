@@ -1,5 +1,5 @@
 // npm install -D miniflare@5.20261217.0 && node --test worker.test.mjs
-// All network traffic is intercepted by the local mock Identity endpoint.
+// All network traffic is intercepted by local mock Identity and WorkOS endpoints.
 import test, { before, after } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
@@ -13,14 +13,42 @@ const claim = {
 const sample = { saved: [1, 5, 0], submitted: [claim], read: ['welcome', '10329'] };
 let mf, db, bucket;
 const authorization = user => 'Bearer mock.' + user + '.test';
+const secrets = {
+  WORKOS_API_KEY: 'fake-secret', WORKOS_CLIENT_ID: 'fake-client',
+  SIGNUP_SERVICE_KEY: 'test-service-key'
+};
+const calls = [];
+let issuedCode = '012345';
+async function mockWorkos(req) {
+  assert.equal(req.method, 'POST');
+  const body = await req.json();
+  calls.push(body);
+  if (body.email.startsWith('outage')) return Response.json({ secret: 'sensitive' }, { status: 500 });
+  if (req.url.endsWith('/magic_auth')) {
+    assert.deepEqual(Object.keys(body), ['email']);
+    assert.equal(req.headers.get('Authorization'), 'Bearer ' + secrets.WORKOS_API_KEY);
+    return Response.json({ email: body.email, code: issuedCode });
+  }
+  assert.equal(req.url, 'https://api.workos.com/user_management/authenticate');
+  assert.deepEqual(body, {
+    email: body.email, code: issuedCode, client_id: secrets.WORKOS_CLIENT_ID,
+    client_secret: secrets.WORKOS_API_KEY, grant_type: 'urn:workos:oauth:grant-type:magic-auth:code'
+  });
+  const user = { email: body.email, email_verified: true };
+  if (body.email.startsWith('mismatch')) user.email = 'other@example.test';
+  if (body.email.startsWith('unverified')) user.email_verified = false;
+  return Response.json({ user, access_token:'test-private', refresh_token:'test-refresh' });
+}
 
 before(async () => {
   const shared = {
     modules: true, script: await readFile(new URL('./worker.mjs', import.meta.url), 'utf8'),
     compatibilityDate: '2026-07-01',
     d1Databases: { DB: 'demo' },
+    bindings: secrets,
     outboundService: async req => {
-      assert.equal(req.url, 'https://cove-health-beta.netlify.app/.netlify/identity/user');
+      if (req.url.startsWith('https://api.workos.com/')) return mockWorkos(req);
+      assert.equal(req.url, 'https://covehealth.netlify.app/.netlify/identity/user');
       assert.equal(req.method, 'GET');
       const auth = req.headers.get('Authorization');
       const verified = ['alice','bob','carol','dana','evan','fran','gina','henry','iris','john','kaia','lori']
@@ -222,4 +250,108 @@ test('missing quota table fails closed for R2 but receipts remain available', as
   assert.match((await download('lori')).data, /USD 20\.49/);
   assert.match((await download('carol')).data, /USD /);
   await db.prepare('ALTER TABLE disabled_quota RENAME TO cove_receipt_quota').run();
+});
+
+async function signup(payload, headers = {}) {
+  const res = await mf.dispatchFetch('https://worker.example/signup-code', {
+    method:'POST', headers: { 'Content-Type':'application/json', 'X-Cove-Signup':secrets.SIGNUP_SERVICE_KEY, ...headers },
+    body:JSON.stringify(payload)
+  });
+  assert.match(res.headers.get('cache-control'), /no-store/);
+  const errors = {400:'invalid_input',422:'invalid_code',429:'rate_limited',503:'unavailable'};
+  if (res.status === 429) assert.ok(Number(res.headers.get('Retry-After')) > 0);
+  assert.deepEqual(await res.json(), res.status === 200 ? {ok:true} : {error:errors[res.status]});
+  return res.status;
+}
+const send = (email, headers) => signup({ action:'send', email }, headers);
+const verify = (email, code = issuedCode) => signup({action:'verify', email, code});
+const ageLatest = seconds => db.prepare(
+  'UPDATE cove_signup SET sent_at = unixepoch() - ?1 WHERE id = (SELECT max(id) FROM cove_signup)'
+).bind(seconds).run();
+
+test('signup only accepts the authenticated service and exact fields', async () => {
+  const email = 'one@example.test';
+  assert.equal(await send(email, {'X-Cove-Signup':''}),400);
+  assert.equal(await send(email, {'X-Cove-Signup':'test-service-keY'}),400);
+  assert.equal(await signup({action:'send',email,password:'never'}),400);
+  assert.equal(await signup({action:'send',email,code:issuedCode}),400);
+  assert.equal(await send('bad@'),400);
+  assert.equal(await verify(email,123456),400);
+  assert.equal(await verify(email,'abcde0'),400);
+  assert.equal(await verify(email),422);
+  assert.equal(calls.length,0);
+});
+
+test('signup reserves one send under concurrency and permits one verified redemption only', async () => {
+  const email = 'one@example.test';
+  const group = await Promise.all([email, email.toUpperCase(), email].map(addr =>
+    send(addr,{'X-Cove-IP':'192.0.2.1'})));
+  assert.deepEqual(group.sort(),[200,429,429]);
+  assert.equal(calls.length,1);
+  assert.equal(await verify('other@example.test'),422);
+  assert.equal(await verify(email,'102030'),422);
+  const row = await db.prepare('SELECT * FROM cove_signup').first();
+  assert.equal(row.attempts,1);
+  assert.doesNotMatch(JSON.stringify(row),/one@example|192\.0\.2\.1|012345/);
+  assert.deepEqual((await Promise.all([verify(email),verify(email)])).sort(),[200,422]);
+  assert.equal(await verify(email),422);
+  assert.equal(await send(email),429);
+});
+
+test('resend supersedes an earlier code, five failures lock the code and expired codes fail', async () => {
+  const email='two@example.test';
+  assert.equal(await send(email),200);
+  await ageLatest(61);
+  const old = issuedCode;
+  issuedCode='000371';
+  assert.equal(await send(email),200);
+  assert.equal(await verify(email,old),422);
+  assert.equal(await verify(email),200);
+  await ageLatest(61);
+  assert.equal(await send(email),200);
+  const before = calls.length;
+  for (let n=0; n<5; n++) assert.equal(await verify(email,'101010'),422);
+  assert.equal(await verify(email),422);
+  assert.equal(calls.length,before);
+  await ageLatest(61);
+  assert.equal(await send(email),200);
+  await ageLatest(600);
+  assert.equal(await verify(email),422);
+});
+
+test('signup fails closed on provider mismatch, outage, or unavailable D1', async () => {
+  for (const name of ['mismatch','unverified']) {
+    const email=name+'@example.test';
+    assert.equal(await send(email),200);
+    assert.equal(await verify(email),422);
+  }
+  assert.equal(await send('outage@example.test'),503);
+  assert.equal(await send('outage@example.test'),429);
+  const before = calls.length;
+  await db.prepare('ALTER TABLE cove_signup RENAME TO signup_disabled').run();
+  try {
+    assert.equal(await send('three@example.test'),503);
+    assert.equal(await verify('three@example.test'),503);
+    assert.equal(calls.length,before);
+  } finally {
+    await db.prepare('ALTER TABLE signup_disabled RENAME TO cove_signup').run();
+  }
+});
+
+test('IP, UTC day, and lifetime limits block sends across all email addresses', async () => {
+  const headers={'X-Cove-IP':'192.0.2.2'};
+  for(let i=0;i<12;i++) assert.equal(await send('ip'+i+'@example.test',headers),200);
+  assert.equal(await send('ipblocked@example.test',headers),429);
+  await db.prepare("UPDATE cove_signup SET sent_at = unixepoch()-86400").run();
+  await db.prepare(`WITH RECURSIVE fill(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM fill WHERE i<99)
+    INSERT INTO cove_signup(recipient) SELECT 'opaque'||i FROM fill`).run();
+  let before = calls.length;
+  assert.deepEqual((await Promise.all([send('a@example.test'),send('b@example.test')])).sort(),[200,429]);
+  assert.equal(calls.length,before+1);
+  await db.prepare("UPDATE cove_signup SET sent_at = unixepoch()-86400").run();
+  await db.prepare("INSERT INTO cove_signup(id,recipient) VALUES (9999,'opaque')").run();
+  before = calls.length;
+  assert.deepEqual((await Promise.all([send('c@example.test'),send('d@example.test')])).sort(),[200,429]);
+  assert.equal(calls.length,before+1);
+  assert.equal(await send('nomore@example.test'),429);
 });

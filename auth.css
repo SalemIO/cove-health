@@ -13,7 +13,7 @@ body.signed-out{padding:0;background:white}
 .auth-pane,.boot{display:grid;place-items:center}
 .boot{min-height:100vh;background:#fff;color:var(--blue);font-weight:650}
 .auth-pane{padding:54px 8%;align-self:stretch}
-.auth-card{width:min(100%,410px)}
+.auth-card{width:min(100%,410px);min-width:0}
 .auth-card h1{font-size:clamp(2rem,3vw,2.52rem);line-height:1.13;letter-spacing:-.05em}
 .auth-card #auth-description{color:var(--muted);font-size:1.045rem;line-height:1.5;margin:11px 0 32px}
 .auth-card label{display:block;color:#233655;font-size:.952rem;font-weight:620}
@@ -37,6 +37,18 @@ body.signed-out{padding:0;background:white}
 #auth-message{background:#fff1ee;color:#943226;padding:12px 15px;border-radius:10px;font-size:.9rem;line-height:1.4;margin-bottom:16px}
 #auth-message.auth-ok{background:#e8f9f0;color:#0d704c}
 .auth-symbol{display:grid;place-items:center;width:57px;height:57px;background:#e5f0ff;color:var(--blue);margin-bottom:20px;border-radius:16px}
+#code-recipient{color:var(--ink);overflow-wrap:anywhere;unicode-bidi:isolate}
+.auth-input.code-input{height:64px;padding:0 12px;margin-bottom:9px}
+.code-input #signup-code{font:660 1.72rem/1 "DM Sans",system-ui,sans-serif;font-variant-numeric:tabular-nums;text-align:center;letter-spacing:.54em;text-indent:.54em;caret-color:var(--blue)}
+#signup-code::placeholder{color:#a6b5cd}
+.code-input:has([aria-invalid=true]){border-color:#c44f45;box-shadow:0 0 0 3px #c44f4512}
+#code-hint{font-size:.895rem;color:var(--muted);margin-bottom:20px}
+.code-options{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;column-gap:8px;margin-top:8px}
+.code-options button{font-size:.925rem;font-weight:660;color:var(--blue);min-height:44px}
+.code-options button:hover:enabled{text-decoration:underline}
+.code-options button:disabled{color:var(--muted);font-weight:510;cursor:default;font-variant-numeric:tabular-nums}
+.auth-card:has(#signup-code) .auth-switch{margin-top:10px}
+.auth-card:has(#signup-code) .beta-note{margin-top:25px}
 .spinner{width:26px;height:26px;border-radius:100%;border:3px solid #d5e3ff;border-top-color:var(--blue);animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(1turn)}}
 .initials,.profile .initials{display:grid;place-items:center;flex-shrink:0;border-radius:50%;font-weight:680;background:#e4eeff;color:#1b55c7;letter-spacing:-.03em}
@@ -67,7 +79,8 @@ body.signed-out{padding:0;background:white}
  .auth-card .primary{min-height:51px}
  .auth-switch{margin-top:21px}
  .beta-note{font-size:.835rem;margin-top:26px;padding-top:18px}
- .auth-layout:has(#display-name) .auth-art,.auth-layout:has(#repeat) .auth-art{height:clamp(145px,23svh,260px)}
+ .auth-layout:has(#display-name) .auth-art,.auth-layout:has(#repeat) .auth-art,.auth-layout:has(#signup-code) .auth-art{height:clamp(145px,23svh,260px)}
+ .auth-card:has(#signup-code) .auth-symbol{display:none}
  .initials.small{width:37px;height:37px}
  .auth-layout:has(#display-name) .auth-art:before,.auth-layout:has(#repeat) .auth-art:before{background-size:100% 100%}
 }

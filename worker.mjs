@@ -1,6 +1,6 @@
-// Private application data only. The caller sends a Netlify Identity access
-// token. The account storage key always comes from the verified Identity user.
-const identity = 'https://cove-health-beta.netlify.app/.netlify/identity/user';
+// Private account data always uses the verified Netlify Identity user ID.
+// Signup has its own service credential and cannot access account data.
+const identity = 'https://covehealth.netlify.app/.netlify/identity/user';
 const privateHeaders = {
   'Cache-Control': 'private, no-store, no-transform',
   'X-Content-Type-Options': 'nosniff',
@@ -72,19 +72,19 @@ function validActivity(data) {
   return unique(read) && read.every(id => notices.has(id));
 }
 
-async function readBody(req) {
+async function readBody(req, limit = maxBytes) {
   if (req.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
     return error(415, 'json_required');
   }
   if (!req.body) return error(400, 'invalid_json');
-  if (Number(req.headers.get('Content-Length')) > maxBytes) return error(413, 'too_large');
+  if (Number(req.headers.get('Content-Length')) > limit) return error(413, 'too_large');
   const reader = req.body.getReader();
-  const bytes = new Uint8Array(maxBytes);
+  const bytes = new Uint8Array(limit);
   let size = 0;
   while (true) {
     const { value, done } = await reader.read();
     if (done) break;
-    if (size + value.byteLength > maxBytes) {
+    if (size + value.byteLength > limit) {
       await reader.cancel();
       return error(413, 'too_large');
     }
@@ -94,7 +94,98 @@ async function readBody(req) {
   let data;
   try { data = JSON.parse(new TextDecoder().decode(bytes.subarray(0, size))); }
   catch { return error(400, 'invalid_json'); }
-  return validActivity(data) ? data : error(400, 'invalid_activity');
+  return data;
+}
+
+const invalidCode = () => error(422, 'invalid_code');
+const unavailable = () => error(503, 'unavailable');
+const signupSuccess = () => Response.json({ ok: true }, { headers: privateHeaders });
+const limited = () => Response.json({ error: 'rate_limited' }, {
+  status: 429, headers: { ...privateHeaders, 'Retry-After': '60' }
+});
+const encoder = new TextEncoder();
+function equal(a, b) {
+  const left = encoder.encode(a), right = encoder.encode(b);
+  return left.length === right.length && crypto.subtle.timingSafeEqual(left, right);
+}
+
+// Store only keyed, purpose-specific tags in D1. Include the unique reservation
+// ID in the code tag so a new challenge supersedes any prior one.
+async function signupTag(key, value) {
+  const bytes = await crypto.subtle.sign('HMAC', key, encoder.encode(value));
+  return btoa(String.fromCharCode(...new Uint8Array(bytes)));
+}
+
+async function workos(env, email, code) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (!code) headers.Authorization = 'Bearer ' + env.WORKOS_API_KEY;
+  const body = code ? {
+    client_id: env.WORKOS_CLIENT_ID, client_secret: env.WORKOS_API_KEY,
+    grant_type: 'urn:workos:oauth:grant-type:magic-auth:code', email, code
+  } : { email };
+  return fetch('https://api.workos.com/user_management/' + (code ? 'authenticate' : 'magic_auth'), {
+    method: 'POST', headers, body: JSON.stringify(body), cache: 'no-store',
+    redirect: 'manual', signal: AbortSignal.timeout(8000)
+  });
+}
+
+async function signup(req, env) {
+  if (!env.SIGNUP_SERVICE_KEY || !env.WORKOS_API_KEY || !env.WORKOS_CLIENT_ID) return unavailable();
+  if (req.method !== 'POST' || !equal(env.SIGNUP_SERVICE_KEY, req.headers.get('X-Cove-Signup') || '')) {
+    return error(400, 'invalid_input');
+  }
+  const data = await readBody(req, 1024);
+  const sending = data?.action === 'send';
+  const email = typeof data?.email === 'string' ? data.email.trim().toLowerCase() : '';
+  if (!fields(data, sending ? ['action', 'email'] : ['action', 'email', 'code']) ||
+      email.length > 254 || !/^[^\s@\x00-\x1f]+@[^\s@\x00-\x1f]+\.[^\s@\x00-\x1f]+$/.test(email) ||
+      (!sending && (data.action !== 'verify' || typeof data.code !== 'string' || !/^\d{6}$/.test(data.code)))) {
+    return error(400, 'invalid_input');
+  }
+  const key = await crypto.subtle.importKey('raw', encoder.encode(env.SIGNUP_SERVICE_KEY),
+    { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const recipient = await signupTag(key, 'email:' + email);
+  if (sending) {
+    const ip = req.headers.get('X-Cove-IP');
+    const network = ip ? await signupTag(key, 'ip:' + ip) : null;
+    // One atomic D1 write enforces the global, daily, IP and resend limits.
+    const slot = await env.DB.prepare(`INSERT INTO cove_signup (recipient, network)
+      SELECT ?1, ?2 WHERE (SELECT coalesce(max(id),0) FROM cove_signup) < 10000
+      AND (SELECT count(*) FROM cove_signup WHERE sent_at >= unixepoch('now','start of day')) < 100
+      AND (SELECT count(*) FROM cove_signup WHERE network = ?2 AND sent_at > unixepoch()-3600) < 12
+      AND NOT EXISTS (SELECT 1 FROM cove_signup WHERE recipient = ?1 AND sent_at > unixepoch()-60)
+      RETURNING id`).bind(recipient, network).first();
+    if (!slot) return limited();
+    const response = await workos(env, email);
+    if (response.status === 429) return limited();
+    if (!response.ok) return unavailable();
+    const issued = await response.json();
+    if (issued?.email?.toLowerCase() !== email || typeof issued.code !== 'string' ||
+        !/^\d{6}$/.test(issued.code)) return unavailable();
+    const tag = await signupTag(key, 'code:' + slot.id + ':' + issued.code);
+    const stored = await env.DB.prepare('UPDATE cove_signup SET code_mac = ?1 WHERE id = ?2')
+      .bind(tag, slot.id).run();
+    return stored.meta.changes === 1 ? signupSuccess() : unavailable();
+  }
+
+  // Only the newest reservation may verify, even if its send failed. Reserve
+  // an attempt before checking the code. Consume a success exactly once.
+  const latest = '(SELECT max(id) FROM cove_signup WHERE recipient = ?1)';
+  const slot = await env.DB.prepare(`UPDATE cove_signup SET attempts = attempts + 1
+    WHERE id = ${latest} AND sent_at > unixepoch()-600 AND code_mac IS NOT NULL AND attempts < 5
+    RETURNING id, code_mac`).bind(recipient).first();
+  if (!slot) return invalidCode();
+  const tag = await signupTag(key, 'code:' + slot.id + ':' + data.code);
+  if (!equal(tag, slot.code_mac)) return invalidCode();
+  const response = await workos(env, email, data.code);
+  if (response.status === 429) return limited();
+  if (!response.ok) return [400, 422].includes(response.status) ? invalidCode() : unavailable();
+  const { user } = await response.json();
+  if (user?.email_verified !== true || user.email?.toLowerCase() !== email) return invalidCode();
+  const used = await env.DB.prepare(`UPDATE cove_signup SET code_mac = NULL
+    WHERE id = ${latest} AND id = ?2 AND sent_at > unixepoch()-600 AND code_mac = ?3`)
+    .bind(recipient, slot.id, tag).run();
+  return used.meta.changes === 1 ? signupSuccess() : invalidCode();
 }
 
 async function load(db, userId) {
@@ -227,6 +318,10 @@ async function save(env, userId, previous, data) {
 export default {
   async fetch(req, env) {
     const path = new URL(req.url).pathname;
+    if (path === '/signup-code') {
+      try { return await signup(req, env); }
+      catch { return unavailable(); }
+    }
     const match = /^\/receipts\/(\d{5})$/.exec(path);
     if (path !== '/activity' && !match) return error(404, 'not_found');
     if (req.method !== 'GET' && (match || req.method !== 'PUT')) return error(405, 'method');
@@ -241,6 +336,7 @@ export default {
       if (tag !== '"' + previous.version + '"') return error(412, 'version_conflict');
       const data = await readBody(req);
       if (data instanceof Response) return data;
+      if (!validActivity(data)) return error(400, 'invalid_activity');
       return await save(env, userId, previous, data);
     } catch {
       return error(503, 'activity_unavailable');
