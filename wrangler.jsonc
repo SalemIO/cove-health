@@ -1,0 +1,10 @@
+{
+  "name": "cove-member-api",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-07-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "d1_databases": [
+    { "binding": "DB", "database_name": "cove-health-beta", "database_id": "5692acfb-4acd-466b-a192-d6920352119c" }
+  ]
+}

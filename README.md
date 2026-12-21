@@ -1,31 +1,46 @@
-# Cove Health
+# Cove Health beta
 
-A mobile-first health insurance member portal built with HTML, CSS and JavaScript. All plan terms, claims, provider locations and member details are fictional. This demo uses USD and a 2026 sample plan.
+[Log in](https://cove-health-beta.netlify.app/#login) or [create a Cove account](https://cove-health-beta.netlify.app/#signup) on a phone or desktop. Confirm your email using the link in your inbox. Choose **Forgot password?** to request a reset link.
 
-## Try it
+Cove demonstrates a fictional 2026 insurance plan in USD. Use a nickname and a working email for the account. Use fictional details for every claim. Cove has no insurer connection and does not process insurance claims or accept medical documents.
 
-- Open the digital ID card on Home, copy its ID, or save the sample card as an image.
-- Compare individual spending by year. Select a spending label for details.
-- Open Coverage to compare in-network and out-of-network benefits.
-- Search Find care by specialty, clinic or provider. Bookmark a provider, then use the Saved filter to find it again.
-- Submit a sample claim and review the new entry under Claims. In-review claims do not change the spending totals.
-- Open the member profile and choose Reset demo to clear saved providers, demo claims and notification changes in this browser.
+## Explore your account
 
-Do not enter actual personal or medical information. There is no insurer connection or claim processing service. Browser storage is for demo state only.
+- Open your demo ID card on Home and save a copy as an image.
+- Compare sample spending and switch between in-network and out-of-network coverage.
+- Search Find care by specialty, clinic or provider, then bookmark a provider.
+- Submit a demo claim with a sample receipt. Open the claim to download the receipt.
+- Open your profile to log out or reset your demo activity across devices. Resetting keeps your login.
 
-## Local preview
+Everyone starts with the same sample benefits and claim history. Bookmarks, new demo claims and read notifications are separate for each account. Activity from the old browser-only demo stays separate.
 
-Serve this folder with any static HTTP server. For example, run `python3 -m http.server 8000` from this directory and visit http://localhost:8000. No build or environment variables are required. Clipboard access works on localhost or HTTPS.
+## Development
 
-## Deployment
+Use Node.js 24 and run these commands from the repository root.
 
-Netlify publishes this repository directly from the main branch. The settings are in `netlify.toml`. All routes are URL fragments, so a separate router configuration is unnecessary.
+```sh
+npm ci
+npm test
+npm run build
+```
 
-## Project files
+The tests use local Cloudflare emulation and simulated identities. They cover account isolation, invalid input, simultaneous saves, receipt storage limits and downloads with R2 disabled. Building creates the public files in `dist` and a Netlify Function in `.generated/functions`. The full account flow needs Netlify Identity and the function endpoint.
 
-- `data.js` contains the sample member, plan terms, claims and organizations.
-- `app.js` handles views, interactions and browser storage.
-- `style.css` defines layout and visual design. `manifest.webmanifest` sets the home screen name and icons.
-- `icons.js` contains selected [Lucide icons](https://lucide.dev/). See `assets/lucide-license.txt`.
-- The DM Sans typeface is bundled under the SIL Open Font License. See `assets/OFL.txt`.
-- The sample profile uses a [photo by Jake Nackos](https://unsplash.com/photos/woman-in-white-crew-neck-shirt-smiling-IF9TK5Uy-KI) from Unsplash. The illustration and action icons were made for this demo using OpenAI image generation.
+## Deployment and storage
+
+Netlify deploys the web app and function on pushes to `main`. The project uses open email registration with confirmation enabled. Netlify Identity manages passwords, email, display names and session cookies.
+
+The `activity.mjs` function forwards the session to the Cove Cloudflare Worker. The Worker validates it with the configured Netlify Identity site and uses the verified user ID as the D1 key. A version check prevents simultaneous edits from silently overwriting each other. Each account can submit up to 100 sample claims before resetting.
+
+Cloudflare deployments are separate from Netlify. The Worker configuration is in `wrangler.jsonc`. For an approved production update, review the target database, Worker URL in `activity.mjs` and Identity URL in `worker.mjs`. Apply schema additions before deploying the Worker.
+
+```sh
+npx wrangler d1 execute cove-health-beta --remote --file=schema.sql
+npx wrangler deploy
+```
+
+The beta uses D1 on Workers Free. It generates text receipts on demand from D1. The optional private R2 binding `RECEIPTS` is intentionally absent because [Cloudflare spending limits](https://developers.cloudflare.com/billing/manage/spend-management/) exclude R2. Keep it disabled while a strict dollar ceiling is required. The code limits this Worker's optional R2 writes to 10,000 objects under 1 KiB each over its lifetime, and reads to 10,000 a month across all accounts. Those counters cannot cap the Cloudflare invoice.
+
+## Credits
+
+[Lucide icons](https://lucide.dev/) and DM Sans are bundled with their licenses in `assets`. The illustration and action icons were made for this demo using OpenAI image generation. The unused [original sample photo](https://unsplash.com/photos/woman-in-white-crew-neck-shirt-smiling-IF9TK5Uy-KI) by Jake Nackos is excluded from the app build.

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.generated/
+.netlify/
+.wrangler/
+*.log
+.env*
+.dev.vars*
+.DS_Store

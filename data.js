@@ -1,5 +1,5 @@
 // Fictional plan and member. No insurer account or health data is required.
-const member = { name: 'Layla Haddad', id: 'CVH-4829-1036', plan: 'Cove Gold PPO', group: 'CG-2048', year: 2026, city: 'Bayview, CA' };
+const member = { name: '', id: '', plan: 'Cove Gold PPO', group: 'CG-2048', year: 2026, city: 'Bayview, CA' };
 const spending = {
   2026: [[750, 1500], [1280, 4000]],
   2025: [[1150, 1500], [2490, 4000]]
@@ -46,5 +46,5 @@ const faq = [
   ['Where can I see what’s covered?', 'Coverage lists sample copays and coinsurance for each service. Switch between in-network and out-of-network benefits to compare costs.', 'coverage', 'View coverage'],
   ['How can I check a claim?', 'In Claims, select a visit or a prescription to see its status and cost breakdown. New demo claims appear as “In review”.', 'claims', 'View claims'],
   ['How do I find a network pharmacy?', 'Open Pharmacy to compare sample prescription copays and see nearby network pharmacies for the demo area.', 'pharmacy', 'Open pharmacy'],
-  ['Can I use my own insurance?', 'This beta uses a fictional member, plan, and directory. It does not connect to an insurance company or send claims for payment. Use sample information only.', 'about', 'About this beta']
+  ['Can I use my own insurance?', 'This beta uses a sample plan and directory. It does not connect to an insurance company or send claims for payment. Use sample information only.', 'about', 'About this beta']
 ];
