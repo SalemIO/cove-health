@@ -1,0 +1,14 @@
+{
+  "name": "Cove Health Beta",
+  "short_name": "Cove",
+  "description": "A health insurance member app with sample coverage and claims.",
+  "display": "standalone",
+  "start_url": "./",
+  "scope": "./",
+  "background_color": "#f5f8fc",
+  "theme_color": "#ffffff",
+  "icons": [
+    {"src":"./assets/icon-192.png","sizes":"192x192","type":"image/png"},
+    {"src":"./assets/icon-512.png","sizes":"512x512","type":"image/png"}
+  ]
+}
